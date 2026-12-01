@@ -1,4 +1,4 @@
-![Build](https://img.shields.io/github/actions/workflow/status/gtchinelato/cs2-voiceguard/build.yml?branch=main) ![Release](https://img.shields.io/github/v/release/gtchinelato/cs2-voiceguard) ![License](https://img.shields.io/github/license/gtchinelato/cs2-voiceguard) ![Downloads](https://img.shields.io/github/downloads/gtchinelato/cs2-voiceguard/total)
+![Build](https://img.shields.io/github/actions/workflow/status/gtchinelato/cs2-voiceguard/build.yml?branch=main) ![Release](https://img.shields.io/github/v/release/gtchinelato/cs2-voiceguard?cacheSeconds=3600) ![License](https://img.shields.io/github/license/gtchinelato/cs2-voiceguard?cacheSeconds=3600) ![Downloads](https://img.shields.io/github/downloads/gtchinelato/cs2-voiceguard/total?cacheSeconds=3600)
 
 # VoiceGuard (1.1.0)
 
