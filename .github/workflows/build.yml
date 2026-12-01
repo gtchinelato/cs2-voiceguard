@@ -1,0 +1,129 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unit tests
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -O2 -Isrc -o vg_tests \
+            tests/tests.cpp src/config.cpp src/voice_message.cpp src/client_queue_model.cpp src/peer_list.cpp
+          ./vg_tests
+
+  linux:
+    needs: tests
+    runs-on: ubuntu-latest
+    # The runtime Valve ships CS2 dedicated servers for.
+    container: registry.gitlab.steamos.cloud/steamrt/sniper/sdk:latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: voiceguard
+
+      - name: Dependencies
+        run: |
+          git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/alliedmodders/metamod-source mmsource
+          git clone --depth 1 -b cs2 https://github.com/alliedmodders/s2sdk sdks/hl2sdk-cs2
+          git clone --depth 1 https://github.com/alliedmodders/ambuild ambuild
+          chmod +x sdks/hl2sdk-cs2/devtools/bin/linux/protoc
+
+      - name: Select compiler
+        # The image's default clang is too old for the C++20 <ranges> used by the SDK.
+        run: |
+          for v in 19 18 17 16 15 14; do
+            if command -v clang++-$v >/dev/null; then echo "CC=clang-$v" >> "$GITHUB_ENV"; echo "CXX=clang++-$v" >> "$GITHUB_ENV"; exit 0; fi
+          done
+          for v in 14 13 12; do
+            if command -v g++-$v >/dev/null; then echo "CC=gcc-$v" >> "$GITHUB_ENV"; echo "CXX=g++-$v" >> "$GITHUB_ENV"; exit 0; fi
+          done
+          echo "No suitable compiler found:"; ls /usr/bin | grep -E '^(clang|g\+\+|gcc)' ; exit 1
+
+      - name: Build
+        run: |
+          echo "Using $CXX"
+          export PYTHONPATH="$GITHUB_WORKSPACE/ambuild"
+          mkdir -p voiceguard/build && cd voiceguard/build
+          python3 ../configure.py --enable-optimize --sdks cs2 --targets x86_64 \
+            --mms_path "$GITHUB_WORKSPACE/mmsource" \
+            --hl2sdk-root "$GITHUB_WORKSPACE/sdks" \
+            --hl2sdk-manifests "$GITHUB_WORKSPACE/mmsource/hl2sdk-manifests"
+          python3 -c "from ambuild2 import run; run.cli_run()"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voiceguard-linux
+          path: voiceguard/build/package
+
+  windows:
+    needs: tests
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: voiceguard
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Dependencies
+        shell: bash
+        run: |
+          git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/alliedmodders/metamod-source deps/mmsource
+          git clone --depth 1 -b cs2 https://github.com/alliedmodders/s2sdk deps/hl2sdk-cs2
+          python -m pip install git+https://github.com/alliedmodders/ambuild
+
+      - name: Build
+        shell: cmd
+        env:
+          VG_DEPS: ${{ github.workspace }}\deps
+        run: voiceguard\scripts\build-windows.cmd
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voiceguard-windows
+          path: voiceguard/build/package
+
+  # Publishes a GitHub release with ready-to-install zips whenever VG_VERSION in src/plugin.h
+  # changes on main.
+  release:
+    needs: [linux, windows]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version
+        id: version
+        run: |
+          version=$(grep -oP '#define VG_VERSION "\K[0-9.]+' src/plugin.h)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if gh release view "v$version" >/dev/null 2>&1; then echo "exists=true" >> "$GITHUB_OUTPUT"; fi
+
+      - uses: actions/download-artifact@v4
+        if: steps.version.outputs.exists != 'true'
+        with:
+          path: artifacts
+
+      - name: Create release
+        if: steps.version.outputs.exists != 'true'
+        run: |
+          version=${{ steps.version.outputs.version }}
+          for platform in linux windows; do
+            (cd "artifacts/voiceguard-$platform" && zip -qr "$GITHUB_WORKSPACE/VoiceGuard-$version-$platform.zip" addons)
+          done
+          gh release create "v$version" VoiceGuard-$version-*.zip --title "VoiceGuard $version" --generate-notes

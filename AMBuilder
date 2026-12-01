@@ -1,0 +1,26 @@
+# vim: set sts=2 ts=8 sw=2 tw=99 et ft=python:
+import os
+
+project = builder.LibraryProject(VG.name)
+
+for sdk_target in VG.sdk_targets:
+  sdk = sdk_target.sdk
+  cxx = sdk_target.cxx
+
+  binary = VG.HL2Library(builder, cxx, project, sdk)
+  binary.sources += [
+    'src/plugin.cpp',
+    'src/config.cpp',
+    'src/voice_message.cpp',
+    'src/client_queue_model.cpp',
+    'src/peer_list.cpp',
+    'src/vtable.cpp',
+  ]
+
+  # Required by the SDK's eiface.h. The plugin itself reads game messages through their
+  # serialized bytes and needs no generated classes.
+  binary.custom = [builder.tools.Protoc(protoc = sdk_target.protoc, sources = [
+    os.path.join(sdk['path'], 'common', 'network_connection.proto'),
+  ])]
+
+VG.tasks += builder.Add(project)

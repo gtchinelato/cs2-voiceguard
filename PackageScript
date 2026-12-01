@@ -1,0 +1,27 @@
+# vim: set ts=2 sw=2 tw=99 noet ft=python:
+# Produces build/package/addons/... ready to copy into game/csgo/
+import os
+
+builder.SetBuildFolder('package')
+
+platform_dir = {'windows': 'win64', 'linux': 'linuxsteamrt64'}
+
+builder.AddFolder(os.path.join('addons', 'metamod'))
+builder.AddFolder(os.path.join('addons', 'voiceguard'))
+
+done_platforms = set()
+for task in VG.tasks:
+  binary = task.binary
+  plat = 'linux' if binary.path.endswith('.so') else 'windows'
+  bin_dir = os.path.join('addons', 'voiceguard', 'bin', platform_dir[plat])
+  builder.AddFolder(bin_dir)
+  ext = os.path.splitext(binary.path)[1]
+  builder.AddCopy(binary, os.path.join(bin_dir, 'voiceguard' + ext))
+  done_platforms.add(plat)
+
+plat = sorted(done_platforms)[0] if done_platforms else 'linux'
+vdf = '"Metamod Plugin"\n{\n\t"alias"\t"voiceguard"\n\t"file"\t"addons/voiceguard/bin/' + platform_dir[plat] + '/voiceguard"\n}\n'
+builder.AddOutputFile(os.path.join('addons', 'metamod', 'voiceguard.vdf'), vdf.encode('utf8'))
+
+builder.AddCopy(os.path.join(builder.sourcePath, 'configs', 'voiceguard.cfg'),
+                os.path.join('addons', 'voiceguard', 'voiceguard.cfg'))

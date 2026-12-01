@@ -1,0 +1,164 @@
+# vim: set sts=2 ts=8 sw=2 tw=99 et ft=python:
+# Trimmed from Metamod:Source samples/s2_sample_mm/AMBuildScript (public domain).
+import os, shutil, sys
+from ambuild2.util import ConsoleRed, ConsoleNormal
+
+def hasLLDLinker():
+  return (shutil.which('lld') or shutil.which('ld.lld')) is not None
+
+def resolveEnvPath(env, folder = None):
+  if env in os.environ:
+    path = os.environ[env]
+    if os.path.isdir(path):
+      return path
+  elif folder is not None:
+    head = os.getcwd()
+    oldhead = None
+    while head != None and head != oldhead:
+      path = os.path.join(head, folder)
+      if os.path.isdir(path):
+        return path
+      oldhead = head
+      head, tail = os.path.split(head)
+  return None
+
+def resolveMMSRoot():
+  path = builder.options.mms_path
+  if not path:
+    path = resolveEnvPath('MMSOURCE20', 'mmsource-2.0') or resolveEnvPath('MMSOURCE_DEV', 'metamod-source')
+  if not path or not os.path.isdir(path):
+    raise Exception('Could not find a source copy of Metamod:Source (--mms_path)')
+  return os.path.abspath(os.path.normpath(path))
+
+def resolveManifestsRoot():
+  path = builder.options.hl2sdk_manifests or resolveEnvPath('HL2SDKMANIFESTS', 'hl2sdk-manifests')
+  if not path or not os.path.isdir(path):
+    raise Exception('Could not find a source copy of HL2SDK manifests (--hl2sdk-manifests)')
+  return os.path.abspath(os.path.normpath(path))
+
+mms_root = resolveMMSRoot()
+SdkHelpers = builder.Eval(os.path.join(resolveManifestsRoot(), 'SdkHelpers.ambuild'), {
+  'Project': 'metamod'
+})
+
+class Config(object):
+  def __init__(self):
+    self.sdk_manifests = []
+    self.sdks = {}
+    self.sdk_targets = []
+    self.tasks = []
+    self.mms_root = mms_root
+    self.all_targets = []
+    self.name = 'voiceguard'
+    self.alias = 'voiceguard'
+
+    for arch in builder.options.targets.split(','):
+      cxx = builder.DetectCxx(target_arch = arch)
+      self.all_targets.append(cxx)
+    if not self.all_targets:
+      raise Exception('No suitable C/C++ compiler was found.')
+
+  def findSdkPath(self, sdk_name):
+    dir_name = 'hl2sdk-{}'.format(sdk_name)
+    root = builder.options.hl2sdk_root or resolveEnvPath('HL2SDKROOT')
+    if root:
+      p = os.path.abspath(os.path.normpath(os.path.join(root, dir_name)))
+      if os.path.exists(p):
+        return p
+    return resolveEnvPath('HL2SDK{}'.format(sdk_name.upper()), dir_name)
+
+  def detectSDKs(self):
+    sdk_list = [s for s in builder.options.sdks.split(',') if s]
+    SdkHelpers.find_sdk_path = self.findSdkPath
+    SdkHelpers.findSdks(builder, self.all_targets, sdk_list)
+    self.sdks = SdkHelpers.sdks
+    self.sdk_manifests = SdkHelpers.sdk_manifests
+    self.sdk_targets = SdkHelpers.sdk_targets
+
+  def configure(self):
+    for cxx in self.all_targets:
+      if cxx.behavior == 'gcc':
+        self.configureGCC(cxx)
+      elif cxx.like('msvc'):
+        self.configureMSVC(cxx)
+
+      if cxx.target.platform == 'linux':
+        cxx.defines += ['LINUX', '_LINUX', 'POSIX', '_FILE_OFFSET_BITS=64']
+        if cxx.family == 'gcc':
+          cxx.linkflags += ['-static-libgcc']
+        elif cxx.family == 'clang':
+          cxx.linkflags += ['-lgcc_eh']
+        cxx.linkflags += ['-static-libstdc++']
+        if hasLLDLinker():
+          # no STB_GNU_UNIQUE symbols, so Metamod can dlclose() us
+          cxx.linkflags += ['-fuse-ld=lld', '-Wl,--no-gnu-unique']
+      elif cxx.target.platform == 'windows':
+        cxx.defines += ['WIN32', '_WINDOWS']
+
+  def configureGCC(self, cxx):
+    cxx.defines += ['stricmp=strcasecmp', '_stricmp=strcasecmp', '_snprintf=snprintf',
+                    '_vsnprintf=vsnprintf', 'HAVE_STDINT_H', 'GNUC']
+    cxx.cflags += ['-pipe', '-fno-strict-aliasing', '-fvisibility=hidden', '-Wall',
+                   '-Wno-sign-compare', '-Wno-unused', '-Wno-switch', '-Wno-unknown-pragmas',
+                   '-Wno-dangling-else', '-msse', '-fPIC']
+    cxx.cxxflags += ['-std=c++20', '-fvisibility-inlines-hidden', '-Wno-non-virtual-dtor',
+                     '-Wno-overloaded-virtual']
+    if cxx.family == 'clang':
+      cxx.cxxflags += ['-Wno-implicit-exception-spec-mismatch', '-Wno-expansion-to-defined',
+                       '-Wno-inconsistent-missing-override']
+    if builder.options.opt == '1':
+      cxx.defines += ['NDEBUG']
+      cxx.cflags += ['-O3']
+    elif builder.options.debug == '1':
+      cxx.defines += ['DEBUG', '_DEBUG']
+      cxx.cflags += ['-g3']
+    cxx.cflags += ['-fno-omit-frame-pointer']
+
+  def configureMSVC(self, cxx):
+    cxx.defines += ['_CRT_SECURE_NO_DEPRECATE', '_CRT_SECURE_NO_WARNINGS', '_CRT_NONSTDC_NO_DEPRECATE', 'NOMINMAX']
+    cxx.cflags += ['/W3', '/Zi', '/std:c++20']
+    cxx.cxxflags += ['/TP', '/EHsc']
+    cxx.linkflags += ['/SUBSYSTEM:WINDOWS', 'kernel32.lib', 'user32.lib', 'advapi32.lib']
+    if builder.options.opt == '1':
+      cxx.defines += ['NDEBUG']
+      cxx.cflags += ['/Ox', '/Zo']
+      cxx.linkflags += ['/OPT:ICF', '/OPT:REF']
+    if builder.options.debug == '1':
+      cxx.defines += ['DEBUG', '_DEBUG']
+      cxx.cflags += ['/Od', '/RTC1', '/MTd']
+      cxx.linkflags += ['/NODEFAULTLIB:libcmt']
+    else:
+      cxx.cflags += ['/MT']
+    cxx.cflags += ['/Oy-']
+
+  def HL2Library(self, context, compiler, project, sdk):
+    binary = project.Configure(compiler, '{0}.{1}'.format(project.name, sdk['extension']),
+                               '{0} {1}'.format(sdk['name'], compiler.target.arch))
+    cxx = binary.compiler
+    cxx.cxxincludes += [
+      os.path.join(context.currentSourcePath),
+      os.path.join(context.currentSourcePath, 'src'),
+      os.path.join(self.mms_root, 'core'),
+      os.path.join(self.mms_root, 'third_party', 'khook', 'include'),
+    ]
+    for other_sdk in self.sdk_manifests:
+      cxx.defines += ['SE_{}={}'.format(other_sdk['define'], other_sdk['code'])]
+    if sdk['source2']:
+      cxx.defines += ['META_IS_SOURCE2']
+    binary.sources += [
+      os.path.join(sdk['path'], 'public', 'tier0', 'memoverride.cpp'),
+      os.path.join(sdk['path'], 'tier0_perproject', 'convar.cpp'),
+    ]
+    SdkHelpers.configureCxx(context, binary, sdk)
+    return binary
+
+VG = Config()
+VG.configure()
+VG.detectSDKs()
+
+if os.name == 'posix' and not hasLLDLinker():
+  ConsoleRed(sys.stdout)
+  print('[!] LLD linker not found (apt install lld). The plugin may not unload cleanly.')
+  ConsoleNormal(sys.stdout)
+
+builder.Build(['AMBuilder', 'PackageScript'], { 'VG': VG })
